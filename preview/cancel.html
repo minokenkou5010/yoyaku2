@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>美濃市健康文化交流センター 予約キャンセル（ローカルプレビュー）</title>
+  <!-- ↓ Styles.html をそのままインライン展開（Index と共通） -->
+  <style>
+    :root {
+      --primary: #1976d2;
+      --primary-light: #42a5f5;
+      --primary-dark: #0d47a1;
+      --on-primary: #ffffff;
+      --accent: #ef8354;
+      --bg: #f4f7f9;
+      --card: #ffffff;
+      --text: #22333b;
+      --muted: #6b7c85;
+      --border: #dce4e8;
+      --ok: #2e7d32;
+      --err: #c62828;
+      --radius: 14px;
+      --shadow: 0 6px 20px rgba(20, 50, 90, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    .header {
+      background: linear-gradient(135deg, var(--primary-light), var(--primary));
+      color: var(--on-primary);
+      padding: 22px 16px;
+      text-align: center;
+    }
+    .header h1 { margin: 0; font-size: 1.25rem; letter-spacing: .02em; }
+    .header p { margin: 6px 0 0; font-size: .85rem; opacity: .9; }
+
+    .container {
+      width: 80%;
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 16px 24px 60px;
+    }
+    @media (max-width: 600px) {
+      .container { width: 92%; }
+    }
+
+    .card {
+      background: var(--card);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 20px;
+      margin-bottom: 18px;
+    }
+
+    label { display: block; font-size: .85rem; color: var(--muted); margin-bottom: 6px; }
+
+    .btn {
+      appearance: none;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 18px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform .05s ease, background .2s ease;
+      font-family: inherit;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-ghost { background: #e3f2fd; color: var(--primary-dark); }
+
+    .hint { font-size: .8rem; color: var(--muted); margin-top: 4px; }
+
+    .msg { padding: 12px 14px; border-radius: 10px; font-size: .9rem; margin: 8px 0; }
+    .msg-err { background: #fdecea; color: var(--err); border: 1px solid #f5c6c2; }
+    .msg-ok { background: #e7f4e8; color: var(--ok); border: 1px solid #bfe3c2; }
+    .msg-info { background: #e3f2fd; color: var(--primary-dark); border: 1px solid #bbdefb; }
+
+    .summary { font-size: .92rem; }
+    .summary dt { color: var(--muted); font-size: .8rem; }
+    .summary dd { margin: 0 0 10px; font-weight: 600; }
+
+    .footer { text-align: center; font-size: .78rem; color: var(--muted); padding: 8px 0 30px; }
+
+    @media (max-width: 480px) {
+      .header h1 { font-size: 1.1rem; }
+      .card { padding: 16px; }
+    }
+
+    /* ===== プレビュー専用UI ===== */
+    .preview-bar {
+      background: #2b2f33;
+      color: #fff;
+      font-size: .8rem;
+      padding: 8px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .preview-bar strong { color: #ffd479; }
+    .preview-bar a { color: #9fe1ee; text-decoration: underline; cursor: pointer; }
+    .preview-note {
+      background: #fff8e1;
+      color: #7a5d00;
+      border: 1px solid #f3e2a8;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: .82rem;
+      margin: 8px 0;
+    }
+  </style>
+  <script src="mock.js"></script>
+</head>
+<body>
+  <div class="preview-bar">
+    <span><strong>ローカルプレビュー（モック）</strong>　カレンダー予定の削除は行いません。</span>
+    <a href="index.html">予約トップへ戻る</a>
+  </div>
+
+  <div class="header">
+    <h1>美濃市健康文化交流センター 予約キャンセル</h1>
+  </div>
+
+  <div class="container">
+    <div class="card" id="cancelCard">
+      <!-- 結果は JS で描画（Cancel.html の3分岐を再現） -->
+    </div>
+    <div class="footer">© 美濃市健康文化交流センター</div>
+  </div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function getParam(name) {
+      var m = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+      return m ? decodeURIComponent(m[1]) : '';
+    }
+
+    function reservationDl(r, withName) {
+      var rows =
+        '<dt>部屋</dt><dd>' + escapeHtml(r.roomName) + '</dd>' +
+        '<dt>日付</dt><dd>' + escapeHtml(r.date) + '</dd>' +
+        '<dt>区分</dt><dd>' + escapeHtml(r.periodLabel) + '（' + escapeHtml(r.start) + '〜' + escapeHtml(r.end) + '）</dd>';
+      if (withName) rows += '<dt>お名前</dt><dd>' + escapeHtml(r.name) + '</dd>';
+      return '<dl class="summary">' + rows + '</dl>';
+    }
+
+    // Cancel.html の3分岐（result.ok / result.already / それ以外）を再現。
+    function render(result) {
+      var html = '';
+      if (result.ok) {
+        html += '<div class="msg msg-ok">' + escapeHtml(result.message) + '</div>';
+        if (result.reservation) html += reservationDl(result.reservation, true);
+        html += '<p class="hint">この予約に対応する Google カレンダーの予定も削除しました。</p>';
+        html += '<div class="preview-note">（プレビュー: 実際のカレンダー予定削除はスキップされています）</div>';
+      } else if (result.already) {
+        html += '<div class="msg msg-info">' + escapeHtml(result.message) + '</div>';
+        if (result.reservation) html += reservationDl(result.reservation, false);
+      } else {
+        html += '<div class="msg msg-err">' + escapeHtml(result.message) + '</div>';
+      }
+      html += '<a class="btn btn-ghost" href="index.html" ' +
+              'style="display:inline-block;text-decoration:none;margin-top:12px;">予約トップへ戻る</a>';
+      document.getElementById('cancelCard').innerHTML = html;
+    }
+
+    // デモ表示: 実データに依存せずキャンセル成功画面を見せる。
+    function demoResult() {
+      return {
+        ok: true,
+        message: '予約をキャンセルしました。',
+        reservation: {
+          roomName: '会議室1（1階）',
+          date: '（デモ）',
+          periodLabel: '午前',
+          start: '09:00',
+          end: '12:00',
+          name: '常盤町自治会'
+        }
+      };
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      if (getParam('demo') === '1') {
+        render(demoResult());
+        return;
+      }
+      var token = getParam('token');
+      // 本体の cancelReservationByToken と同じ戻り値構造でキャンセル処理。
+      var result = window.PREVIEW.MockServer.cancelReservationByToken(token);
+      render(result);
+    });
+  })();
+  </script>
+</body>
+</html>

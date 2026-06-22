@@ -1,0 +1,22 @@
+{
+  "template": [
+    "/**",
+    " * {LABEL}の写真（base64 データURI）。",
+    " *",
+    " * GAS の HtmlService はローカル相対画像を配信できないため、画像を base64 データURI として",
+    " * 埋め込み、Code.gs の ROOM_MASTER から参照する。原本 images/{NAME}.png を横幅最大1000px・",
+    " * JPEG品質75で再エンコードした images/optimized/{NAME}.jpg を採用。",
+    " * 元約{SRC}KB→最適化約{OUT}KB（base64化で約{B64}KB）。Code.gs の肥大化を避けるため本ファイルに分離。",
+    " */"
+  ],
+  "items": [
+    { "name": "small-meeting-1",   "const": "IMAGE_SMALL_MEETING_1",   "label": "小会議室1" },
+    { "name": "small-meeting-2",   "const": "IMAGE_SMALL_MEETING_2",   "label": "小会議室2" },
+    { "name": "meeting-1",         "const": "IMAGE_MEETING_1",         "label": "会議室1（1階）" },
+    { "name": "meeting-2",         "const": "IMAGE_MEETING_2",         "label": "会議室2（2階）" },
+    { "name": "meeting-3",         "const": "IMAGE_MEETING_3",         "label": "会議室3（2階）" },
+    { "name": "multipurpose-room", "const": "IMAGE_MULTIPURPOSE_ROOM", "label": "多目的室" },
+    { "name": "health-studio",     "const": "IMAGE_HEALTH_STUDIO",     "label": "健康スタジオ" },
+    { "name": "cooking-studio",    "const": "IMAGE_COOKING_STUDIO",    "label": "クッキングスタジオ" }
+  ]
+}

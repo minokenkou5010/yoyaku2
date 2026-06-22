@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div class="header">
+    <h1><?= facilityName ?> 予約キャンセル</h1>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <? if (result.ok) { ?>
+        <div class="msg msg-ok"><?= result.message ?></div>
+        <? if (result.reservation) { ?>
+          <dl class="summary">
+            <dt>部屋</dt><dd><?= result.reservation.roomName ?></dd>
+            <dt>日付</dt><dd><?= result.reservation.date ?></dd>
+            <dt>区分</dt><dd><?= result.reservation.periodLabel ?>（<?= result.reservation.start ?>〜<?= result.reservation.end ?>）</dd>
+            <dt>お名前</dt><dd><?= result.reservation.name ?></dd>
+          </dl>
+        <? } ?>
+        <p class="hint">この予約に対応する Google カレンダーの予定も削除しました。</p>
+      <? } else if (result.already) { ?>
+        <div class="msg msg-info"><?= result.message ?></div>
+        <? if (result.reservation) { ?>
+          <dl class="summary">
+            <dt>部屋</dt><dd><?= result.reservation.roomName ?></dd>
+            <dt>日付</dt><dd><?= result.reservation.date ?></dd>
+            <dt>区分</dt><dd><?= result.reservation.periodLabel ?>（<?= result.reservation.start ?>〜<?= result.reservation.end ?>）</dd>
+          </dl>
+        <? } ?>
+      <? } else { ?>
+        <div class="msg msg-err"><?= result.message ?></div>
+      <? } ?>
+
+      <a class="btn btn-ghost" href="<?= homeUrl ?>" style="display:inline-block;text-decoration:none;margin-top:12px;">予約トップへ戻る</a>
+    </div>
+    <div class="footer">© <?= facilityName ?></div>
+  </div>
+</body>
+</html>

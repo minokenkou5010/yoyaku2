@@ -1,0 +1,9 @@
+# clasp の認証情報・ローカル設定
+.clasp.json
+.clasprc.json
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+node_modules/
+*.log

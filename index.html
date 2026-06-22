@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>美濃市健康文化交流センター施設予約サイト（Webプレビュー）</title>
+  <!-- 静的ホスティングのドメイン直下にアクセスされたら、予約サイトのプレビューへ即リダイレクト -->
+  <meta http-equiv="refresh" content="0; url=preview/index.html">
+  <link rel="canonical" href="preview/index.html">
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #42a5f5, #1976d2);
+      color: #fff;
+      font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+      line-height: 1.7;
+      text-align: center;
+      padding: 24px;
+    }
+    .box {
+      background: rgba(255, 255, 255, .12);
+      border: 1px solid rgba(255, 255, 255, .4);
+      border-radius: 16px;
+      padding: 28px 26px;
+      max-width: 560px;
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 10px; }
+    p { font-size: .92rem; margin: 8px 0; opacity: .95; }
+    a.btn {
+      display: inline-block;
+      margin-top: 14px;
+      background: #fff;
+      color: #0d47a1;
+      text-decoration: none;
+      font-weight: 700;
+      border-radius: 999px;
+      padding: 10px 22px;
+    }
+    .note { font-size: .78rem; opacity: .85; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>美濃市健康文化交流センター施設予約サイト</h1>
+    <p>プレビュー画面へ移動しています…</p>
+    <p>自動で移動しない場合は、下のボタンをタップしてください。</p>
+    <a class="btn" href="preview/index.html">予約サイトのプレビューを開く</a>
+    <p class="note">
+      これはデモ（モック）です。実データ保存・カレンダー登録・メール送信は行いません。
+      管理画面のログインもデモ用で、誰でも見える資格情報のためセキュアではありません。
+    </p>
+  </div>
+  <script>
+    // meta refresh が無効な環境向けのフォールバック
+    location.replace('preview/index.html');
+  </script>
+</body>
+</html>

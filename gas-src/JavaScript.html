@@ -1,0 +1,1360 @@
+<script>
+(function () {
+  'use strict';
+
+  var state = {
+    date: '', period: '', periodLabel: '', selectedRoom: null,
+    extras: { frontHours: 0, backHours: 0, hvac: 'none' },
+    admission: { charged: false, fee: null }
+  };
+
+  var HVAC_LABELS = { use: '使用する', none: '使用しない', onsite: '当日決める' };
+
+  // 前延長・後延長の同時申込は不可（排他）。案内・警告・確定ブロックで共通使用。
+  var EXT_EXCLUSIVE_MSG = '延長を申込される場合、前延長・後延長の同時の申込はできません。';
+
+  function $(id) { return document.getElementById(id); }
+  function pad(n) { return ('0' + n).slice(-2); }
+
+  function periodById(id) {
+    for (var i = 0; i < APP_CONFIG.periods.length; i++) {
+      if (APP_CONFIG.periods[i].id === id) return APP_CONFIG.periods[i];
+    }
+    return null;
+  }
+
+  // ---- 初期化 ----
+  function init() {
+    var today = new Date();
+    var todayStr = today.getFullYear() + '-' + pad(today.getMonth() + 1) + '-' + pad(today.getDate());
+    $('date').min = todayStr;
+    $('date').value = todayStr;
+
+    $('bizHint').textContent =
+      '開館 ' + APP_CONFIG.openTime + '〜' + APP_CONFIG.closeTime + '／予約は区分単位';
+
+    renderFacilities();
+    renderPriceTable();
+    renderEquipment();
+    renderGuide();
+    renderDayFlow();
+    setupAdminControls();
+
+    // 区分ボタンのトグル選択。
+    var btns = document.querySelectorAll('.period-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () {
+        for (var j = 0; j < btns.length; j++) btns[j].classList.remove('selected');
+        this.classList.add('selected');
+        state.period = this.getAttribute('data-id');
+        var p = periodById(state.period);
+        state.periodLabel = p ? p.label : '';
+      });
+    }
+
+    // グローバルナビ（TOP / 利用料金と設備一覧 / ご利用案内）。
+    var navLinks = document.querySelectorAll('.nav-link');
+    for (var k = 0; k < navLinks.length; k++) {
+      navLinks[k].addEventListener('click', function () {
+        navigate(this.getAttribute('data-view'));
+      });
+    }
+
+    $('toBookingBtn').addEventListener('click', onProceedToBooking);
+    $('toPricingBtn').addEventListener('click', function () { navigate('pricing'); });
+    $('backFromPricingBtn').addEventListener('click', function () { navigate('top'); });
+    $('backFromGuideBtn').addEventListener('click', function () { navigate('top'); });
+    $('backFromFlowBtn').addEventListener('click', function () { navigate('top'); });
+    $('backFromAdminBtn').addEventListener('click', function () { navigate('top'); });
+    $('searchBtn').addEventListener('click', onSearch);
+    $('confirmBtn').addEventListener('click', onConfirm);
+    $('againBtn').addEventListener('click', resetAll);
+
+    // 延長・冷暖房ステップの操作。
+    bindExtrasControls();
+    $('toFormBtn').addEventListener('click', onProceedFromExtras);
+    $('backToRoomsBtn').addEventListener('click', function () {
+      $('roomsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // 入場料ステップ（STEP5）の操作。
+    bindAdmissionControls();
+    $('toFormFromAdmissionBtn').addEventListener('click', onProceedFromAdmission);
+    $('backToExtrasBtn2').addEventListener('click', function () {
+      $('extrasCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // 入力確定（STEP6）から前ステップ（入場料）へ戻る。
+    $('backToExtrasBtn').addEventListener('click', function () {
+      $('admissionCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // ?admin=1 もしくは config.openAdmin で初期表示を管理画面にする導線。
+    if (APP_CONFIG.openAdmin === true || /[?&]admin=1(&|$)/.test(location.search)) {
+      navigate('admin');
+    }
+  }
+
+  // ---- STEP4: 延長・冷暖房ステップの制御 ----
+  // 延長は前/後それぞれ「1時間固定」。チェック＝その方向に1時間延長。
+  function bindExtrasControls() {
+    $('extFrontChk').addEventListener('change', function () { onExtToggle('front'); });
+    $('extBackChk').addEventListener('change', function () { onExtToggle('back'); });
+    var radios = document.getElementsByName('hvac');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener('change', updateExtrasEstimate);
+    }
+  }
+
+  // 前延長・後延長は排他。一方を選ぶともう一方を自動的に外し、同時申込不可を案内する。
+  // （ラジオ的挙動＝結果として同時に2つ申し込めない。確定時にもサーバが再検証する。）
+  function onExtToggle(which) {
+    var front = $('extFrontChk');
+    var back = $('extBackChk');
+    if (front.checked && back.checked) {
+      if (which === 'front') back.checked = false; else front.checked = false;
+      showMsg('extExclusiveMsg', 'err', EXT_EXCLUSIVE_MSG);
+    } else {
+      clearMsg('extExclusiveMsg');
+    }
+    updateExtrasEstimate();
+  }
+
+  // 区分の利用時間（端数切り上げの時間数）。冷暖房費の算定に使用。
+  function minutesOf(hhmm) {
+    var m = String(hhmm).split(':');
+    return parseInt(m[0], 10) * 60 + parseInt(m[1], 10);
+  }
+  function periodHoursCeil(period) {
+    if (!period) return 0;
+    var mins = minutesOf(period.end) - minutesOf(period.start);
+    if (!(mins > 0)) return 0;
+    return Math.ceil(mins / 60);
+  }
+
+  // 画面上の選択値を読み取る。
+  function readExtras() {
+    var hvac = 'none';
+    var radios = document.getElementsByName('hvac');
+    for (var i = 0; i < radios.length; i++) {
+      if (radios[i].checked) hvac = radios[i].value;
+    }
+    return {
+      frontHours: $('extFrontChk').checked ? 1 : 0,
+      backHours: $('extBackChk').checked ? 1 : 0,
+      hvac: hvac
+    };
+  }
+
+  // 入場料額を正の整数に正規化する（本体 sanitizeAdmissionFee_ と同一）。正の整数でなければ null。
+  function sanitizeAdmissionFee(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!/^[0-9]+$/.test(s)) return null;
+    var n = parseInt(s, 10);
+    return (n >= 1) ? n : null;
+  }
+
+  /*
+   * 料金内訳を算定する（本体 Code.gs computeExtrasBreakdown_ と同一ルール）:
+   *   延長料金 = 延長単価 ×（前延長＋後延長）
+   *   冷暖房費 = 冷暖房単価 ×（区分利用時間[切上] ＋ 延長時間）。「使用する」時のみ加算。
+   *   当日決める は概算に含めない（当日決定・別途）。
+   *   入場料割増 = 基本区分料金 ×（入場料3,000円以下なら0.5／3,001円以上なら1.0）。
+   *     基準は基本区分料金のみ（延長・冷暖房・附属設備は対象外）。徴収する＋金額入力時のみ加算。
+   * extras は frontHours/backHours/hvac に加え、admissionCharged/admissionFee を含み得る。
+   */
+  function computeExtras(room, period, extras) {
+    var base = (typeof room.price === 'number') ? room.price : null;
+    var extUnit = (typeof room.extension === 'number') ? room.extension : null;
+    var hvacUnit = (typeof room.hvac === 'number') ? room.hvac : null;
+    var frontHours = extras.frontHours || 0;
+    var backHours = extras.backHours || 0;
+    var extHours = frontHours + backHours;
+    var extCost = (extUnit != null) ? extUnit * extHours : 0;
+    var periodH = periodHoursCeil(period);
+    var hvacMode = extras.hvac || 'none';
+    var hvacHours = periodH + extHours;
+    var hvacCost = (hvacMode === 'use' && hvacUnit != null) ? hvacUnit * hvacHours : 0;
+
+    // 入場料割増（基準＝基本区分料金のみ）。
+    var admissionCharged = (extras.admissionCharged === true || extras.admissionCharged === 'charge');
+    var admissionFee = sanitizeAdmissionFee(extras.admissionFee);
+    var admissionRate = (admissionCharged && admissionFee != null)
+      ? (admissionFee <= 3000 ? 0.5 : 1.0) : 0;
+    var admissionSurcharge = (admissionCharged && admissionFee != null && base != null)
+      ? Math.round(base * admissionRate) : 0;
+
+    var total = (base || 0) + extCost + (hvacMode === 'use' ? hvacCost : 0) + admissionSurcharge;
+    return {
+      base: base, extUnit: extUnit, hvacUnit: hvacUnit,
+      frontHours: frontHours, backHours: backHours, extHours: extHours, extCost: extCost,
+      periodH: periodH, hvacMode: hvacMode, hvacModeLabel: HVAC_LABELS[hvacMode],
+      hvacHours: hvacHours, hvacCost: hvacCost,
+      admissionCharged: admissionCharged, admissionFee: (admissionFee != null ? admissionFee : 0),
+      admissionRate: admissionRate, admissionSurcharge: admissionSurcharge,
+      total: total
+    };
+  }
+
+  // 入場料割増の内訳テキストを生成する（基準＝基本区分料金）。
+  function admissionRowText(calc) {
+    if (calc.admissionCharged && calc.admissionSurcharge > 0) {
+      var text = '徴収あり（入場料 ' + yen(calc.admissionFee) + ' × ' +
+        Math.round(calc.admissionRate * 100) + '％）＝ ' + yen(calc.admissionSurcharge);
+      if (calc.base != null) text += '（基本区分料金 ' + yen(calc.base) + ' が対象）';
+      return text;
+    }
+    if (calc.admissionCharged) return '徴収あり（入場料の金額を入力してください）';
+    return '徴収なし';
+  }
+
+  // 料金内訳（基本／延長／冷暖房／[入場料割増]／概算合計）の dt/dd 行を生成する。
+  // includeAdmission=true のとき入場料割増の行を含める（入場料ステップ以降）。
+  function extrasRowsHtml(calc, includeAdmission) {
+    var html = '';
+    html += summaryRow('基本料金（税込）', (calc.base != null) ? yen(calc.base) : '窓口にてご確認ください');
+
+    var extText;
+    if (calc.extHours > 0) {
+      var parts = [];
+      if (calc.frontHours > 0) parts.push('前延長 ' + calc.frontHours + '時間');
+      if (calc.backHours > 0) parts.push('後延長 ' + calc.backHours + '時間');
+      extText = parts.join(' ／ ') + '＝ ' + yen(calc.extCost);
+      if (calc.extUnit != null) extText += '（' + yen(calc.extUnit) + '/時 × ' + calc.extHours + '時間）';
+    } else {
+      extText = '延長なし';
+    }
+    html += summaryRow('延長料金', extText);
+
+    var hvacText;
+    if (calc.hvacMode === 'use') {
+      hvacText = '使用する ＝ ' + yen(calc.hvacCost);
+      if (calc.hvacUnit != null) {
+        hvacText += '（' + yen(calc.hvacUnit) + '/時 × ' + calc.hvacHours + '時間：区分' +
+          calc.periodH + '時間＋延長' + calc.extHours + '時間）';
+      }
+    } else if (calc.hvacMode === 'onsite') {
+      hvacText = '当日決める（当日決定・別途' +
+        (calc.hvacUnit != null ? ' ' + yen(calc.hvacUnit) + '/時' : '') + '）';
+    } else {
+      hvacText = '使用しない';
+    }
+    html += summaryRow('冷暖房費', hvacText);
+
+    if (includeAdmission) {
+      html += summaryRow('入場料割増', admissionRowText(calc));
+    }
+
+    var totalText = yen(calc.total) + '（税込）';
+    if (calc.hvacMode === 'onsite') totalText += ' ※冷暖房費を除く';
+    html += summaryRow('概算合計', totalText);
+    return html;
+  }
+
+  // 延長・冷暖房ステップに入る際の初期化（単価表示・既定値リセット）。
+  function setupExtras(room) {
+    $('extFrontChk').checked = false;
+    $('extBackChk').checked = false;
+    clearMsg('extMsg');
+    clearMsg('extExclusiveMsg');
+    var radios = document.getElementsByName('hvac');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].checked = (radios[i].value === 'none');
+    }
+
+    // 営業時間（開館/閉館）境界による延長制限を適用（チェックボックスの無効化＋理由表示）。
+    applyExtensionLimits();
+
+    $('extUnitNote').textContent = (typeof room.extension === 'number')
+      ? ('延長料金：' + yen(room.extension) + ' / 1時間（前・後それぞれ1時間。この部屋・この日）')
+      : '延長料金は窓口にてご確認ください。';
+    $('hvacUnitNote').textContent = (typeof room.hvac === 'number')
+      ? ('冷暖房費：' + yen(room.hvac) + ' / 1時間。使用する場合、区分の利用時間（端数切上）＋延長時間で概算します。')
+      : '冷暖房費は窓口にてご確認ください。';
+
+    updateExtrasEstimate();
+  }
+
+  /*
+   * 営業時間境界による延長可否（時刻ベース・本体 Code.gs businessHoursExtension_ と同一）。
+   * 区分名のハードコードはせず、区分の開始/終了時刻と開館/閉館時刻の比較で算出する。
+   *   - 前延長: 区分開始が開館時刻と同じなら不可（前に1時間延長すると開館前）。
+   *   - 後延長: 区分終了が閉館時刻と同じなら不可（後に1時間延長すると閉館後）。
+   */
+  function bizExtension(periodId) {
+    var period = periodById(periodId);
+    var openMin = minutesOf(APP_CONFIG.openTime);
+    var closeMin = minutesOf(APP_CONFIG.closeTime);
+    if (!period) return { front: false, back: false };
+    return {
+      front: minutesOf(period.start) > openMin,
+      back: minutesOf(period.end) < closeMin
+    };
+  }
+
+  // 選択中の区分の営業時間境界に応じて前/後延長チェックを無効化し、理由を表示する。
+  function applyExtensionLimits() {
+    var biz = bizExtension(state.period);
+    setExtAvailability('extFront', biz.front,
+      '開館時刻（' + APP_CONFIG.openTime + '）に接する区分のため、前延長は選択できません。');
+    setExtAvailability('extBack', biz.back,
+      '閉館時刻（' + APP_CONFIG.closeTime + '）に接する区分のため、後延長は選択できません。');
+  }
+
+  // 1方向の延長チェックボックスの有効/無効と理由表示を切り替える。
+  // 無効時はチェックを外す（料金概算にも入らない）。
+  function setExtAvailability(which, allowed, reason) {
+    var chk = $(which + 'Chk');
+    var note = $(which + 'Reason');
+    var label = chk.parentNode;
+    if (!allowed) {
+      chk.checked = false;
+      chk.disabled = true;
+      if (label) label.classList.add('is-disabled');
+      if (note) { note.textContent = reason; note.style.display = ''; }
+    } else {
+      chk.disabled = false;
+      if (label) label.classList.remove('is-disabled');
+      if (note) { note.textContent = ''; note.style.display = 'none'; }
+    }
+  }
+
+  function updateExtrasEstimate() {
+    var room = state.selectedRoom;
+    if (!room) return;
+    var period = periodById(state.period);
+    var extras = readExtras();
+    var calc = computeExtras(room, period, extras);
+    $('extrasEstimate').innerHTML = extrasRowsHtml(calc);
+    renderExtConflict(room, extras);
+  }
+
+  // 既存予約の占有（searchAvailableRooms の canExtendFront/Back）と突き合わせ、
+  // 選んだ延長が隣接予約と重なる場合に警告を表示する。確定時にも本体が再チェックする。
+  function extConflictMsg(room, extras) {
+    var parts = [];
+    if (extras.frontHours > 0 && room.canExtendFront === false) parts.push('前延長');
+    if (extras.backHours > 0 && room.canExtendBack === false) parts.push('後延長');
+    if (!parts.length) return '';
+    return '選択された' + parts.join('・') +
+      'の時間帯は、同じ部屋の他のご予約（延長を含む）と重なるため確定できません。' +
+      'チェックを外すか、別の部屋・区分をお選びください。';
+  }
+
+  function renderExtConflict(room, extras) {
+    var msg = extConflictMsg(room, extras);
+    if (msg) showMsg('extMsg', 'err', msg); else clearMsg('extMsg');
+  }
+
+  // 延長・冷暖房の選択を確定し、入場料ステップ（STEP5）へ進む。
+  function onProceedFromExtras() {
+    state.extras = readExtras();
+    var room = state.selectedRoom;
+
+    // 前延長・後延長の同時申込は不可。UI排他を迂回した場合も確定させない。
+    if (state.extras.frontHours > 0 && state.extras.backHours > 0) {
+      showMsg('extExclusiveMsg', 'err', EXT_EXCLUSIVE_MSG);
+      return;
+    }
+
+    // 延長が隣接予約と重なる場合は次へ進ませない（確定時の再チェックの前段）。
+    var conflict = extConflictMsg(room, state.extras);
+    if (conflict) { showMsg('extMsg', 'err', conflict); return; }
+
+    setupAdmission();
+    show('admissionCard');
+    $('admissionCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ---- STEP5: 入場料ステップの制御 ----
+  // 入場料を徴収する場合のみ金額入力欄を有効化。割増は基本区分料金にのみ掛ける。
+  function bindAdmissionControls() {
+    var radios = document.getElementsByName('admission');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener('change', onAdmissionToggle);
+    }
+    var fee = $('admissionFee');
+    if (fee) fee.addEventListener('input', function () {
+      clearMsg('admissionMsg');
+      updateAdmissionEstimate();
+    });
+  }
+
+  // 画面上の入場料の選択値を読み取る。
+  function readAdmission() {
+    var charged = false;
+    var radios = document.getElementsByName('admission');
+    for (var i = 0; i < radios.length; i++) {
+      if (radios[i].checked) charged = (radios[i].value === 'charge');
+    }
+    return { charged: charged, fee: sanitizeAdmissionFee($('admissionFee').value) };
+  }
+
+  // 入場料ステップに入る際の初期化（既定＝徴収しない・金額欄は無効）。
+  function setupAdmission() {
+    var radios = document.getElementsByName('admission');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].checked = (radios[i].value === 'none');
+    }
+    $('admissionFee').value = '';
+    clearMsg('admissionMsg');
+    applyAdmissionFeeState();
+    updateAdmissionEstimate();
+  }
+
+  // 徴収する/しないの切り替え。徴収する時のみ金額欄を有効化する。
+  function onAdmissionToggle() {
+    clearMsg('admissionMsg');
+    applyAdmissionFeeState();
+    updateAdmissionEstimate();
+  }
+
+  // ラジオの選択に応じて金額入力欄の有効/無効を切り替える。
+  function applyAdmissionFeeState() {
+    var charged = readAdmission().charged;
+    var fee = $('admissionFee');
+    var row = $('admissionFeeRow');
+    if (charged) {
+      fee.disabled = false;
+      if (row) row.classList.remove('is-disabled');
+    } else {
+      fee.disabled = true;
+      fee.value = '';
+      if (row) row.classList.add('is-disabled');
+    }
+  }
+
+  // 入場料ステップの料金概算（基本／延長／冷暖房／入場料割増／概算合計）を更新する。
+  function updateAdmissionEstimate() {
+    var room = state.selectedRoom;
+    if (!room) return;
+    var period = periodById(state.period);
+    var adm = readAdmission();
+    var calc = computeExtras(room, period, combineExtras(state.extras, adm));
+    $('admissionEstimate').innerHTML = extrasRowsHtml(calc, true);
+  }
+
+  // 延長・冷暖房の選択（state.extras）と入場料の選択を 1 つの extras にまとめる。
+  function combineExtras(extras, adm) {
+    return {
+      frontHours: extras.frontHours, backHours: extras.backHours, hvac: extras.hvac,
+      admissionCharged: adm.charged, admissionFee: adm.fee
+    };
+  }
+
+  // 入場料の選択を確定し、入力ステップ（STEP6）へ進む。
+  function onProceedFromAdmission() {
+    var adm = readAdmission();
+    // 徴収する場合は金額（正の整数）が必須。
+    if (adm.charged && adm.fee == null) {
+      showMsg('admissionMsg', 'err', '入場料を徴収する場合は、入場料の金額を正の整数で入力してください。');
+      return;
+    }
+    state.admission = adm;
+
+    var room = state.selectedRoom;
+    var period = periodById(state.period);
+    var calc = computeExtras(room, period, combineExtras(state.extras, adm));
+    $('formSummary').innerHTML =
+      summaryRow('部屋', room.name) +
+      summaryRow('日付', state.date) +
+      summaryRow('区分', state.periodLabel + '（' + period.start + '〜' + period.end + '）') +
+      extrasRowsHtml(calc, true);
+
+    clearMsg('confirmMsg');
+    show('formCard');
+    $('formCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ---- STEP1: 施設一覧の描画 ----
+  function renderFacilities() {
+    var list = $('facilitiesList');
+    if (!list) return;
+    var rooms = APP_CONFIG.rooms || [];
+    list.innerHTML = '';
+    rooms.forEach(function (room) {
+      var div = document.createElement('div');
+      div.className = 'facility';
+      // imageUrl があれば実画像、無ければプレースホルダー枠にフォールバック。
+      var photoHtml = room.imageUrl
+        ? '<img src="' + escapeHtml(room.imageUrl) + '" alt="' + escapeHtml(room.name) + 'の写真" loading="lazy">'
+        : '<div class="facility-photo-ph">' + facilityPhotoIcon() + '<span>写真準備中</span></div>';
+      div.innerHTML =
+        '<h3 class="facility-name">' + escapeHtml(room.name) + '</h3>' +
+        '<div class="facility-photo">' + photoHtml + '</div>' +
+        '<div class="facility-cap">定員 ' + escapeHtml(String(room.capacity)) + ' 名</div>' +
+        (room.note ? '<div class="facility-note">' + escapeHtml(room.note) + '</div>' : '') +
+        (room.periodBased ? '' : '<span class="facility-tag">オンライン予約対象外（窓口）</span>');
+      list.appendChild(div);
+    });
+  }
+
+  // 写真プレースホルダー用のアイコン（画像未設定時に枠内へ表示）。
+  function facilityPhotoIcon() {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="3" y="3" width="18" height="18" rx="2"></rect>' +
+      '<circle cx="8.5" cy="8.5" r="1.5"></circle>' +
+      '<path d="M21 15l-5-5L5 21"></path></svg>';
+  }
+
+  // 施設一覧から日付＋区分選択へ進む。
+  function onProceedToBooking() {
+    show('slotCard');
+    $('slotCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ---- 利用料金ページ（情報表示専用） ----
+  function fmtYen(v) {
+    return (typeof v === 'number') ? (v.toLocaleString() + '円') : '—';
+  }
+  // 料金概算（延長・冷暖房）表示用。fmtYen と同義の短縮名。
+  function yen(v) { return fmtYen(v); }
+
+  // PRICING 由来の料金表データ（APP_CONFIG.priceTable）からテーブルを生成。
+  function renderPriceTable() {
+    var table = $('priceTable');
+    if (!table || !APP_CONFIG.priceTable) return;
+    var data = APP_CONFIG.priceTable;
+
+    var head = '<thead><tr><th class="price-room-col">部屋</th>';
+    data.periods.forEach(function (p) {
+      head += '<th>' + escapeHtml(p.label) +
+        '<span class="price-th-time">' + escapeHtml(p.time) + '</span></th>';
+    });
+    head += '<th>延長料金<span class="price-th-time">1時間</span></th>' +
+      '<th>冷暖房費<span class="price-th-time">1時間</span></th></tr></thead>';
+
+    var body = '<tbody>';
+    data.rows.forEach(function (row) {
+      body += '<tr><th scope="row" class="price-room-col">' + escapeHtml(row.room) + '</th>';
+      row.cells.forEach(function (v) { body += '<td>' + escapeHtml(fmtYen(v)) + '</td>'; });
+      body += '<td>' + escapeHtml(fmtYen(row.extension)) + '</td>' +
+        '<td>' + escapeHtml(fmtYen(row.hvac)) + '</td></tr>';
+    });
+    body += '</tbody>';
+
+    table.innerHTML = head + body;
+  }
+
+  // ---- ビュー切替（SPA的にカードの表示/非表示でページを切り替える） ----
+  // TOP = 予約フロー（複数カード）、pricing/guide = 情報ページ（単一カード）。
+  var FLOW_CARDS = ['facilityCard', 'slotCard', 'roomsCard', 'extrasCard', 'admissionCard', 'formCard', 'doneCard'];
+  var PAGE_CARDS = { pricing: 'pricingCard', guide: 'guideCard', flow: 'flowCard', admin: 'adminCard' };
+  // 情報ページに入る直前の予約フローの表示状態（TOP復帰時に元に戻す）。
+  var flowReturnCards = null;
+
+  function isInfoView(view) {
+    return Object.prototype.hasOwnProperty.call(PAGE_CARDS, view);
+  }
+
+  function isOnInfoPage() {
+    for (var key in PAGE_CARDS) {
+      if (!$(PAGE_CARDS[key]).classList.contains('hidden')) return true;
+    }
+    return false;
+  }
+
+  function setActiveNav(view) {
+    var links = document.querySelectorAll('.nav-link');
+    for (var i = 0; i < links.length; i++) {
+      if (links[i].getAttribute('data-view') === view) {
+        links[i].classList.add('is-active');
+      } else {
+        links[i].classList.remove('is-active');
+      }
+    }
+  }
+
+  function navigate(view) {
+    if (isInfoView(view)) {
+      // TOP からページへ入るときだけフロー状態を退避（ページ間移動では維持）。
+      if (!isOnInfoPage()) {
+        flowReturnCards = FLOW_CARDS.filter(function (id) {
+          return !$(id).classList.contains('hidden');
+        });
+      }
+      FLOW_CARDS.forEach(function (id) { hide(id); });
+      for (var key in PAGE_CARDS) { hide(PAGE_CARDS[key]); }
+      show(PAGE_CARDS[view]);
+      // 管理画面はログイン状態に応じてログイン画面 or ダッシュボードを表示する。
+      if (view === 'admin') enterAdmin();
+    } else {
+      // TOP（予約フロー）に戻る。
+      for (var k in PAGE_CARDS) { hide(PAGE_CARDS[k]); }
+      var restore = (flowReturnCards && flowReturnCards.length)
+        ? flowReturnCards : ['facilityCard'];
+      restore.forEach(function (id) { show(id); });
+      flowReturnCards = null;
+    }
+    setActiveNav(view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // ---- 設備一覧（利用料金と設備一覧ページ） ----
+  function renderEquipment() {
+    var extraTable = $('equipExtraTable');
+    if (!extraTable) return;
+    var equip = APP_CONFIG.equipment || [];
+
+    var head = '<thead><tr>' +
+      '<th class="price-room-col">分類</th>' +
+      '<th class="equip-name-col">品名</th>' +
+      '<th class="equip-qty-col">数量</th>' +
+      '<th class="equip-price-col">料金</th></tr></thead>';
+
+    var body = '<tbody>';
+    equip.forEach(function (cat) {
+      var groups = cat.groups || [];
+      var catRows = 0;
+      groups.forEach(function (g) { catRows += (g.items || []).length; });
+      var catRendered = false;
+
+      groups.forEach(function (g) {
+        var items = g.items || [];
+        var priceHtml = escapeHtml(g.price || '');
+        if (g.priceNote) {
+          priceHtml += '<span class="equip-price-note">' + escapeHtml(g.priceNote) + '</span>';
+        }
+        items.forEach(function (item, idx) {
+          body += '<tr>';
+          if (!catRendered) {
+            body += '<th scope="row" rowspan="' + catRows + '" ' +
+              'class="price-room-col equip-cat-col">' + escapeHtml(cat.category) + '</th>';
+            catRendered = true;
+          }
+          body += '<td class="equip-name-col">' + escapeHtml(item.name) + '</td>' +
+            '<td class="equip-qty-col">' + escapeHtml(item.qty) + '</td>';
+          if (idx === 0) {
+            body += '<td rowspan="' + items.length + '" class="equip-price-col">' +
+              priceHtml + '</td>';
+          }
+          body += '</tr>';
+        });
+      });
+    });
+    body += '</tbody>';
+
+    extraTable.innerHTML = head + body;
+  }
+
+  // ---- ご利用案内ページ（既存定数 APP_CONFIG から生成） ----
+  function renderGuide() {
+    var box = $('guideBody');
+    if (!box) return;
+    var f = APP_CONFIG.facility || {};
+    var open = APP_CONFIG.openTime, close = APP_CONFIG.closeTime;
+
+    var periodItems = (APP_CONFIG.periods || []).map(function (p) {
+      return '<li>' + escapeHtml(p.label) + '　' +
+        escapeHtml(p.start) + '〜' + escapeHtml(p.end) + '</li>';
+    }).join('');
+
+    var html = '';
+
+    html += '<h3>開館時間</h3>' +
+      '<ul><li>' + escapeHtml(open) + '〜' + escapeHtml(close) + '</li></ul>';
+
+    html += '<h3>休館日</h3>' +
+      '<ul>' +
+      '<li>年末年始（12月29日〜1月3日）</li>' +
+      '<li>ほか、清掃・点検等のため臨時休館する場合があります。</li>' +
+      '</ul>';
+
+    html += '<h3>利用区分（時間帯）</h3>' +
+      '<ul>' + periodItems + '</ul>' +
+        '<p class="guide-note">延長は1時間単位です。</p>';
+
+    html += '<h3>予約受付期間</h3>' +
+      '<ul>' +
+      '<li>通常の部屋: 利用日の属する月の3ヵ月前の月の初日から、利用日の前日まで。</li>' +
+      '<li>多目的ホール: 利用日の6ヵ月前の月の初日から、利用日の7日前まで（一体利用する小会議室も6ヵ月前から）。</li>' +
+      '</ul>';
+
+    html += '<h3>利用期間</h3>' +
+      '<ul>' +
+      '<li>原則として連続3日間まで（展示のみ連続10日間まで）。</li>' +
+      '</ul>';
+
+    html += '<h3>予約方法について</h3>' +
+      '<ul>' +
+      '<li>施設の公式な正式受付は、窓口（1階受付）への来館またはFAXのみです。電話予約はできません。</li>' +
+      '<li>本オンラインサイトでのご予約は、施設運用との整合確認を前提としています。最終的な受付状況は窓口でご確認ください。</li>' +
+      '</ul>';
+
+    html += '<h3>キャンセル</h3>' +
+      '<ul>' +
+      '<li>予約完了時に発行されるキャンセルリンクから手続きできます。リンクは大切に保管してください。</li>' +
+      '</ul>';
+
+    html += '<h3>所在地・連絡先</h3>' +
+      '<dl class="guide-dl">' +
+      '<dt>施設名</dt><dd>' + escapeHtml(f.name || '') + '</dd>' +
+      '<dt>所在地</dt><dd>' + escapeHtml((f.zip || '') + ' ' + (f.address || '')) + '</dd>' +
+      '<dt>電話</dt><dd>TEL ' + escapeHtml(f.tel || '') + '</dd>' +
+      '<dt>FAX</dt><dd>FAX ' + escapeHtml(f.fax || '') + '</dd>' +
+      '<dt>指定管理者</dt><dd>' + escapeHtml(f.manager || '') + '</dd>' +
+      '</dl>';
+
+    box.innerHTML = html;
+  }
+
+  // ---- 利用当日のながれページ（既存定数 APP_CONFIG から生成） ----
+  // 公式の詳細手順は未確認のため、施設運用（窓口受付・開館時間・鍵の受渡し等）に基づく
+  // 一般的で妥当な流れを案内する。連絡先・開館時間は APP_CONFIG から生成（重複ハードコード回避）。
+  function renderDayFlow() {
+    var box = $('flowBody');
+    if (!box) return;
+    var f = APP_CONFIG.facility || {};
+    var tel = f.tel || '';
+    var open = APP_CONFIG.openTime, close = APP_CONFIG.closeTime;
+
+    var steps = [
+      {
+        title: '来館・受付（1階受付）',
+        desc: '1階受付で予約内容（お名前・利用日・区分・お部屋）をお伝えください。確認後、利用許可証やお部屋の鍵をお受け取りいただきます。'
+      },
+      {
+        title: '会議室へ移動・利用開始',
+        desc: 'お部屋へ移動し、照明・空調・備品・設備に破損や不足がないかをご確認のうえご利用を開始してください。気になる点があれば受付までお知らせください。'
+      },
+      {
+        title: '利用中の注意',
+        desc: '飲食・土足の可否はお部屋ごとの注意に従ってください。原状回復が必要な配置変更は記録しておきましょう。利用時間の延長が必要になった場合は、空き状況の確認が必要なため受付（TEL ' + escapeHtml(tel) + '）へご相談ください。'
+      },
+      {
+        title: '後片付け・原状回復',
+        desc: '机・椅子などを元の配置に戻し、ゴミはお持ち帰りまたは指定の方法で処理してください。お借りした備品を返却し、消灯・施錠（窓・扉）をご確認ください。'
+      },
+      {
+        title: '鍵の返却・退館',
+        desc: '受付にお部屋の鍵をご返却ください。延長・冷暖房の利用など、当日に確定する追加料金がある場合は受付で精算します。'
+      }
+    ];
+
+    var html = '';
+    html += '<ol class="flow-timeline">';
+    steps.forEach(function (s) {
+      html += '<li class="flow-step">' +
+        '<div class="flow-step-body">' +
+        '<h3 class="flow-step-title">' + escapeHtml(s.title) + '</h3>' +
+        '<p class="flow-step-desc">' + s.desc + '</p>' +
+        '</div></li>';
+    });
+    html += '</ol>';
+
+    html += '<div class="flow-info">' +
+      '<h3>開館時間・緊急時の連絡先</h3>' +
+      '<dl class="guide-dl">' +
+      '<dt>開館時間</dt><dd>' + escapeHtml(open) + '〜' + escapeHtml(close) + '</dd>' +
+      '<dt>受付・緊急時連絡先</dt><dd>TEL ' + escapeHtml(tel) + '</dd>' +
+      '</dl>' +
+      '</div>';
+
+    html += '<div class="msg msg-info flow-caution">' +
+      'こちらは一般的な流れの目安です。受付方法・鍵の受渡し・延長や精算の手順など、' +
+      '実際の運用は施設のご案内に従ってください。詳細は窓口（TEL ' + escapeHtml(tel) + '）でご確認ください。' +
+      '</div>';
+
+    box.innerHTML = html;
+  }
+
+  // ---- 管理画面（予約管理・ログイン認証必須）----
+  // 認証: ログイン(adminLogin)で短期トークンを取得し、以降の管理用呼び出し
+  //       （getReservationsForAdmin / adminCancelReservation）にトークンを付与する。
+  //       サーバー側（本体）/モック（プレビュー）でトークンを検証する。
+  // データ: 取得した全件を adminReservations に保持し、画面側で集計・絞り込み・
+  //         検索・キャンセル・空き状況グリッドを描画する。
+  var adminState = { token: null, reservations: [] };
+
+  // 各種コントロールの初期化（ログイン/ログアウト・絞り込み・検索・空き状況）。
+  function setupAdminControls() {
+    var roomSel = $('adminFilterRoom');
+    if (roomSel) {
+      var opts = '<option value="all">すべて</option>';
+      (APP_CONFIG.rooms || []).forEach(function (r) {
+        opts += '<option value="' + escapeHtml(r.id) + '">' + escapeHtml(r.name) + '</option>';
+      });
+      roomSel.innerHTML = opts;
+    }
+
+    // ログイン・ログアウト。
+    var loginBtn = $('adminLoginBtn');
+    if (loginBtn) loginBtn.addEventListener('click', onAdminLogin);
+    var pass = $('adminLoginPass');
+    if (pass) pass.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') onAdminLogin();
+    });
+    var backLogin = $('backFromAdminLoginBtn');
+    if (backLogin) backLogin.addEventListener('click', function () { navigate('top'); });
+    var logoutBtn = $('adminLogoutBtn');
+    if (logoutBtn) logoutBtn.addEventListener('click', onAdminLogout);
+
+    // 絞り込み・検索。
+    ['adminFilterFrom', 'adminFilterTo', 'adminFilterRoom', 'adminFilterStatus'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.addEventListener('change', renderAdminTable);
+    });
+    var kw = $('adminFilterKeyword');
+    if (kw) kw.addEventListener('input', renderAdminTable);
+
+    var resetBtn = $('adminResetFilterBtn');
+    if (resetBtn) resetBtn.addEventListener('click', function () {
+      $('adminFilterFrom').value = '';
+      $('adminFilterTo').value = '';
+      $('adminFilterRoom').value = 'all';
+      $('adminFilterStatus').value = 'all';
+      $('adminFilterKeyword').value = '';
+      renderAdminTable();
+    });
+    var reloadBtn = $('adminReloadBtn');
+    if (reloadBtn) reloadBtn.addEventListener('click', loadAdmin);
+
+    // 空き状況の対象日（既定は本日）。
+    var availDate = $('adminAvailDate');
+    if (availDate) {
+      availDate.value = todayStrLocal_();
+      availDate.addEventListener('change', renderAdminAvailability);
+    }
+  }
+
+  // 管理画面に入る。ログイン状態に応じてログイン画面 or ダッシュボードを出す。
+  function enterAdmin() {
+    if (adminState.token) {
+      showAdminDashboard();
+      loadAdmin();
+    } else {
+      showAdminLogin();
+    }
+  }
+
+  function showAdminLogin() {
+    show('adminLogin');
+    hide('adminDashboard');
+    clearMsg('adminLoginMsg');
+    var pass = $('adminLoginPass');
+    if (pass) pass.value = '';
+  }
+
+  function showAdminDashboard() {
+    hide('adminLogin');
+    show('adminDashboard');
+  }
+
+  // ログイン（資格情報をサーバー/モックへ送り、成功時に短期トークンを保持）。
+  function onAdminLogin() {
+    clearMsg('adminLoginMsg');
+    var id = $('adminLoginId').value.trim();
+    var pass = $('adminLoginPass').value;
+    if (!id || !pass) {
+      showMsg('adminLoginMsg', 'err', '管理者IDとパスワードを入力してください。');
+      return;
+    }
+    var btn = $('adminLoginBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>認証中...';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        btn.textContent = 'ログイン';
+        if (!res || !res.ok) {
+          showMsg('adminLoginMsg', 'err', (res && res.message) ? res.message : 'ログインに失敗しました。');
+          return;
+        }
+        adminState.token = res.token;
+        $('adminLoginId').value = '';
+        $('adminLoginPass').value = '';
+        showAdminDashboard();
+        loadAdmin();
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'ログイン';
+        showMsg('adminLoginMsg', 'err', '通信エラー: ' + err.message);
+      })
+      .adminLogin(id, pass);
+  }
+
+  function onAdminLogout() {
+    adminState.token = null;
+    adminState.reservations = [];
+    showAdminLogin();
+  }
+
+  // トークン期限切れ等でサーバーが認証エラーを返したらログイン画面へ戻す。
+  function handleAdminAuthError(res) {
+    if (res && res.authError) {
+      adminState.token = null;
+      showAdminLogin();
+      showMsg('adminLoginMsg', 'err', res.message || 'ログインが必要です。');
+      return true;
+    }
+    return false;
+  }
+
+  // サーバーから予約一覧を取得して保持し、集計・空き状況・一覧を描画する。
+  function loadAdmin() {
+    if (!adminState.token) { showAdminLogin(); return; }
+    clearMsg('adminMsg');
+    var table = $('adminTable');
+    if (table) table.innerHTML =
+      '<tbody><tr><td class="admin-loading">読み込み中...</td></tr></tbody>';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (handleAdminAuthError(res)) return;
+        if (!res || !res.ok) {
+          adminState.reservations = [];
+          renderAdminSummary();
+          renderAdminAvailability();
+          if (table) table.innerHTML = '';
+          showMsg('adminMsg', 'err', (res && res.message) ? res.message : '予約一覧を取得できませんでした。');
+          return;
+        }
+        adminState.reservations = res.reservations || [];
+        renderAdminSummary();
+        renderAdminAvailability();
+        renderAdminTable();
+      })
+      .withFailureHandler(function (err) {
+        adminState.reservations = [];
+        renderAdminSummary();
+        if (table) table.innerHTML = '';
+        showMsg('adminMsg', 'err', '通信エラー: ' + err.message);
+      })
+      .getReservationsForAdmin(adminState.token);
+  }
+
+  // 集計（本日の有効予約／今後の有効予約／有効合計／キャンセル）。
+  function renderAdminSummary() {
+    var box = $('adminSummary');
+    if (!box) return;
+    var today = todayStrLocal_();
+    var list = adminState.reservations;
+    var confirmed = 0, cancelled = 0, todayCount = 0, futureCount = 0;
+    list.forEach(function (r) {
+      if (r.status === 'cancelled') { cancelled++; return; }
+      confirmed++;
+      if (r.date === today) todayCount++;
+      else if (r.date > today) futureCount++;
+    });
+    box.innerHTML =
+      adminStat_('本日の予約', todayCount) +
+      adminStat_('今後の予約', futureCount) +
+      adminStat_('有効合計', confirmed) +
+      adminStat_('キャンセル', cancelled);
+  }
+
+  function adminStat_(label, value) {
+    return '<div class="admin-stat"><span class="admin-stat-num">' + escapeHtml(String(value)) +
+      '</span><span class="admin-stat-label">' + escapeHtml(label) + '</span></div>';
+  }
+
+  function todayStrLocal_() {
+    var t = new Date();
+    return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate());
+  }
+
+  // 重なり判定（クライアント側）。
+  function isOverlapping(aStart, aEnd, bStart, bEnd) {
+    return aStart < bEnd && bStart < aEnd;
+  }
+  // 予約の延長込み占有時間帯（経過分）。前後それぞれ最大1時間。
+  function occupiedRangeOf(r) {
+    var s = minutesOf(r.start), e = minutesOf(r.end);
+    var front = (r.extFront > 0) ? 60 : 0;
+    var back = (r.extBack > 0) ? 60 : 0;
+    return { start: s - front, end: e + back };
+  }
+
+  // 空き状況グリッド（会議室 × 区分）を対象日について描画する。
+  function renderAdminAvailability() {
+    var table = $('adminAvailTable');
+    if (!table) return;
+    var dateInput = $('adminAvailDate');
+    var dateStr = dateInput ? dateInput.value : todayStrLocal_();
+    var periods = APP_CONFIG.periods || [];
+    var rooms = (APP_CONFIG.rooms || []).filter(function (r) { return r.periodBased; });
+
+    var dayRes = adminState.reservations.filter(function (r) {
+      return r.status === 'confirmed' && r.date === dateStr;
+    });
+
+    var head = '<thead><tr><th class="price-room-col">会議室</th>';
+    periods.forEach(function (p) {
+      head += '<th>' + escapeHtml(p.label) +
+        '<span class="price-th-time">' + escapeHtml(p.start) + '〜' + escapeHtml(p.end) + '</span></th>';
+    });
+    head += '</tr></thead>';
+
+    var body = '<tbody>';
+    rooms.forEach(function (room) {
+      body += '<tr><th scope="row" class="price-room-col">' + escapeHtml(room.name) + '</th>';
+      periods.forEach(function (p) {
+        var ps = minutesOf(p.start), pe = minutesOf(p.end);
+        var occupant = null;
+        for (var i = 0; i < dayRes.length; i++) {
+          var r = dayRes[i];
+          if (r.roomId !== room.id) continue;
+          var occ = occupiedRangeOf(r);
+          if (isOverlapping(ps, pe, occ.start, occ.end)) { occupant = r; break; }
+        }
+        if (occupant) {
+          body += '<td class="avail-busy" title="' + escapeHtml(occupant.name) + '">' +
+            '<span class="avail-mark">●</span>' +
+            '<span class="avail-name">' + escapeHtml(occupant.name) + '</span></td>';
+        } else {
+          body += '<td class="avail-free"><span class="avail-mark">空</span></td>';
+        }
+      });
+      body += '</tr>';
+    });
+    body += '</tbody>';
+    table.innerHTML = head + body;
+  }
+
+  // 絞り込み・検索条件を適用した一覧をテーブルに描画する。
+  function renderAdminTable() {
+    var table = $('adminTable');
+    if (!table) return;
+
+    var from = $('adminFilterFrom').value;
+    var to = $('adminFilterTo').value;
+    var room = $('adminFilterRoom').value;
+    var status = $('adminFilterStatus').value;
+    var kwEl = $('adminFilterKeyword');
+    var kw = kwEl ? kwEl.value.trim().toLowerCase() : '';
+
+    var rows = adminState.reservations.filter(function (r) {
+      if (from && r.date < from) return false;
+      if (to && r.date > to) return false;
+      if (room && room !== 'all' && r.roomId !== room) return false;
+      if (status && status !== 'all' && r.status !== status) return false;
+      if (kw) {
+        var hay = (String(r.name || '') + ' ' + String(r.address || '') + ' ' +
+          String(r.phone || '') + ' ' + String(r.email || '') + ' ' +
+          String(r.eventName || '') + ' ' + String(r.content || '')).toLowerCase();
+        if (hay.indexOf(kw) === -1) return false;
+      }
+      return true;
+    });
+
+    var head = '<thead><tr>' +
+      '<th>利用日</th>' +
+      '<th>区分・時間</th>' +
+      '<th>会議室</th>' +
+      '<th>申込者名</th>' +
+      '<th>連絡先</th>' +
+      '<th>行事名</th>' +
+      '<th>内容</th>' +
+      '<th>人数</th>' +
+      '<th>前延長</th>' +
+      '<th>後延長</th>' +
+      '<th>冷暖房</th>' +
+      '<th>入場料割増</th>' +
+      '<th>概算料金</th>' +
+      '<th>状態</th>' +
+      '<th>操作</th>' +
+      '</tr></thead>';
+
+    if (!rows.length) {
+      table.innerHTML = head +
+        '<tbody><tr><td colspan="15" class="admin-empty">条件に一致する予約はありません。</td></tr></tbody>';
+      return;
+    }
+
+    var body = '<tbody>';
+    rows.forEach(function (r) {
+      var totalText = (typeof r.total === 'number') ? fmtYen(r.total)
+        : ((typeof r.price === 'number') ? fmtYen(r.price) : '—');
+      var statusLabel = (r.status === 'cancelled') ? 'キャンセル' : '有効';
+      var statusClass = (r.status === 'cancelled') ? 'admin-badge-cancelled' : 'admin-badge-confirmed';
+      var action = (r.status === 'cancelled')
+        ? '<span class="admin-cancelled-mark">—</span>'
+        : '<button type="button" class="btn btn-ghost admin-cancel-btn" data-id="' +
+          escapeHtml(r.id) + '">キャンセル</button>';
+
+      var attendeesText = (typeof r.attendees === 'number') ? (r.attendees + ' 名') : '—';
+      var admissionText = (r.admissionCharged && typeof r.admissionSurcharge === 'number' && r.admissionSurcharge > 0)
+        ? fmtYen(r.admissionSurcharge) +
+          ((typeof r.admissionFee === 'number' && r.admissionFee > 0)
+            ? '<span class="admin-sub">入場料 ' + escapeHtml(fmtYen(r.admissionFee)) + '</span>' : '')
+        : '—';
+      body += '<tr>' +
+        '<td class="admin-nowrap">' + escapeHtml(r.date) + '</td>' +
+        '<td class="admin-nowrap">' + escapeHtml(r.periodLabel) +
+          '<span class="admin-sub">' + escapeHtml(r.start) + '〜' + escapeHtml(r.end) + '</span></td>' +
+        '<td class="admin-left">' + escapeHtml(r.roomName) + '</td>' +
+        '<td class="admin-left">' + escapeHtml(r.name) +
+          '<span class="admin-sub">' + escapeHtml(r.address || '') + '</span></td>' +
+        '<td class="admin-left admin-email">' + escapeHtml(r.phone || '') +
+          '<span class="admin-sub">' + escapeHtml(r.email || '') + '</span></td>' +
+        '<td class="admin-left">' + escapeHtml(r.eventName || '') + '</td>' +
+        '<td class="admin-left">' + escapeHtml(r.content || '') + '</td>' +
+        '<td class="admin-nowrap">' + escapeHtml(attendeesText) + '</td>' +
+        '<td>' + (r.extFront > 0 ? 'あり' : '—') + '</td>' +
+        '<td>' + (r.extBack > 0 ? 'あり' : '—') + '</td>' +
+        '<td class="admin-nowrap">' + escapeHtml(r.hvacLabel || '—') + '</td>' +
+        '<td class="admin-nowrap">' + admissionText + '</td>' +
+        '<td class="admin-nowrap">' + escapeHtml(totalText) + '</td>' +
+        '<td><span class="admin-badge ' + statusClass + '">' + escapeHtml(statusLabel) + '</span></td>' +
+        '<td>' + action + '</td>' +
+        '</tr>';
+    });
+    body += '</tbody>';
+    table.innerHTML = head + body;
+
+    var btns = table.querySelectorAll('.admin-cancel-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () {
+        onAdminCancel(this.getAttribute('data-id'), this);
+      });
+    }
+  }
+
+  // 予約 ID 指定でキャンセル（確認の上、トークン付きでサーバーへ依頼し一覧を即時更新）。
+  function onAdminCancel(id, btn) {
+    if (!id) return;
+    if (!adminState.token) { showAdminLogin(); return; }
+    var r = null;
+    for (var i = 0; i < adminState.reservations.length; i++) {
+      if (adminState.reservations[i].id === id) { r = adminState.reservations[i]; break; }
+    }
+    var label = r ? (r.date + '／' + r.roomName + '／' + r.periodLabel + '（' + r.name + '）') : '';
+    if (!window.confirm('次の予約をキャンセルします。よろしいですか？\n' + label)) return;
+
+    clearMsg('adminMsg');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>処理中...'; }
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (handleAdminAuthError(res)) return;
+        if (!res || !res.ok) {
+          if (btn) { btn.disabled = false; btn.textContent = 'キャンセル'; }
+          showMsg('adminMsg', res && res.already ? 'info' : 'err',
+            (res && res.message) ? res.message : 'キャンセルできませんでした。');
+          // すでにキャンセル済み等で状態が変わっている可能性があるため再取得。
+          loadAdmin();
+          return;
+        }
+        showMsg('adminMsg', 'ok', res.message || '予約をキャンセルしました。');
+        loadAdmin();
+      })
+      .withFailureHandler(function (err) {
+        if (btn) { btn.disabled = false; btn.textContent = 'キャンセル'; }
+        showMsg('adminMsg', 'err', '通信エラー: ' + err.message);
+      })
+      .adminCancelReservation(adminState.token, id);
+  }
+
+  // ---- STEP1: 検索 ----
+  function onSearch() {
+    state.date = $('date').value;
+    state.selectedRoom = null;
+
+    clearMsg('searchMsg');
+    hide('roomsCard'); hide('extrasCard'); hide('admissionCard'); hide('formCard'); hide('doneCard');
+
+    if (!state.date) { showMsg('searchMsg', 'err', '利用日を選んでください。'); return; }
+    if (!state.period) { showMsg('searchMsg', 'err', '区分を選んでください。'); return; }
+
+    var btn = $('searchBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>検索中...';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        btn.textContent = '空いている部屋を検索';
+        if (!res.ok) { showMsg('searchMsg', 'err', res.message); return; }
+        renderRooms(res);
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = '空いている部屋を検索';
+        showMsg('searchMsg', 'err', '通信エラー: ' + err.message);
+      })
+      .searchAvailableRooms(state.date, state.period);
+  }
+
+  function renderRooms(res) {
+    $('slotEcho').textContent =
+      res.date + '（' + res.periodLabel + ' ' + res.time + '）に空いている部屋';
+    var list = $('roomsList');
+    list.innerHTML = '';
+
+    if (!res.rooms || res.rooms.length === 0) {
+      list.innerHTML = '<div class="msg msg-info">この区分に空いている部屋はありません。別の日付・区分でお試しください。</div>';
+      show('roomsCard');
+      $('roomsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+
+    res.rooms.forEach(function (room) {
+      var priceText = (typeof room.price === 'number')
+        ? (room.price.toLocaleString() + ' 円')
+        : '料金は窓口確認';
+      var div = document.createElement('div');
+      div.className = 'room';
+      div.innerHTML =
+        '<div class="room-info">' +
+          '<h3>' + escapeHtml(room.name) + '</h3>' +
+          '<div class="room-meta">定員 ' + escapeHtml(String(room.capacity)) + ' 名' +
+          (room.note ? '／' + escapeHtml(room.note) : '') + '</div>' +
+          '<div class="room-price">概算 ' + escapeHtml(priceText) + '（税込）</div>' +
+        '</div>' +
+        '<span class="badge">選択</span>';
+      div.addEventListener('click', function () { selectRoom(room, div); });
+      list.appendChild(div);
+    });
+
+    show('roomsCard');
+    $('roomsCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function selectRoom(room, el) {
+    state.selectedRoom = room;
+    var nodes = document.querySelectorAll('.room');
+    for (var i = 0; i < nodes.length; i++) nodes[i].classList.remove('selected');
+    el.classList.add('selected');
+
+    // 部屋を選び直したら、後続ステップ（延長・冷暖房／入場料／入力確定／完了）はリセット。
+    hide('admissionCard');
+    hide('formCard');
+    hide('doneCard');
+    setupExtras(room);
+
+    show('extrasCard');
+    $('extrasCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ---- STEP5: 確定 ----
+  function onConfirm() {
+    clearMsg('confirmMsg');
+    if (!state.selectedRoom) { showMsg('confirmMsg', 'err', '部屋を選択してください。'); return; }
+
+    var name = $('name').value.trim();
+    var address = $('address').value.trim();
+    var phone = $('phone').value.trim();
+    var email = $('email').value.trim();
+    var eventName = $('eventName').value.trim();
+    var content = $('content').value.trim();
+    var attendeesRaw = $('attendees').value.trim();
+
+    // 申込者情報の7項目はすべて必須（順番どおりに検証）。
+    if (!name) { showMsg('confirmMsg', 'err', 'お名前（団体名）を入力してください。'); return; }
+    if (!address) { showMsg('confirmMsg', 'err', '住所を入力してください。'); return; }
+    if (!phone) { showMsg('confirmMsg', 'err', '連絡先電話番号を入力してください。'); return; }
+    if (!isValidPhone(phone)) {
+      showMsg('confirmMsg', 'err', '連絡先電話番号を正しく入力してください（数字・ハイフンで10〜11桁）。'); return;
+    }
+    if (!email) { showMsg('confirmMsg', 'err', 'メールアドレスを入力してください。'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showMsg('confirmMsg', 'err', 'メールアドレスを正しく入力してください。'); return;
+    }
+    if (!eventName) { showMsg('confirmMsg', 'err', '行事名を入力してください。'); return; }
+    if (!content) { showMsg('confirmMsg', 'err', '内容を入力してください。'); return; }
+    if (!/^[0-9]+$/.test(attendeesRaw) || parseInt(attendeesRaw, 10) < 1) {
+      showMsg('confirmMsg', 'err', '予定参加人数を正の整数で入力してください。'); return;
+    }
+    var attendees = parseInt(attendeesRaw, 10);
+
+    var btn = $('confirmBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>予約中...';
+
+    var form = {
+      date: state.date, period: state.period,
+      roomId: state.selectedRoom.id,
+      name: name, address: address, phone: phone, email: email,
+      eventName: eventName, content: content, attendees: attendees,
+      extFront: state.extras.frontHours,
+      extBack: state.extras.backHours,
+      hvac: state.extras.hvac,
+      admissionCharged: state.admission.charged,
+      admissionFee: state.admission.fee
+    };
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        btn.textContent = 'この内容で予約を確定する';
+        if (!res.ok) { showMsg('confirmMsg', 'err', res.message); return; }
+        renderDone(res);
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'この内容で予約を確定する';
+        showMsg('confirmMsg', 'err', '通信エラー: ' + err.message);
+      })
+      .createReservation(form);
+  }
+
+  function renderDone(res) {
+    var r = res.reservation;
+    var extrasHtml = r.extras
+      ? extrasRowsHtml(r.extras, true)
+      : summaryRow('概算料金', (typeof r.price === 'number')
+        ? (r.price.toLocaleString() + ' 円（税込）') : '窓口にてご確認ください');
+    $('doneSummary').innerHTML =
+      summaryRow('部屋', r.roomName) +
+      summaryRow('日付', r.date) +
+      summaryRow('区分', r.periodLabel + '（' + r.start + '〜' + r.end + '）') +
+      extrasHtml +
+      summaryRow('お名前（団体名）', r.name) +
+      summaryRow('住所', r.address) +
+      summaryRow('連絡先電話番号', r.phone) +
+      summaryRow('メールアドレス', r.email) +
+      summaryRow('行事名', r.eventName) +
+      summaryRow('内容', r.content) +
+      summaryRow('予定参加人数', (r.attendees != null ? r.attendees + ' 名' : ''));
+    $('cancelBox').innerHTML =
+      '<a href="' + res.cancelUrl + '" target="_blank">' + escapeHtml(res.cancelUrl) + '</a>';
+
+    hide('roomsCard'); hide('extrasCard'); hide('formCard');
+    show('doneCard');
+    $('doneCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function resetAll() {
+    state.selectedRoom = null;
+    state.extras = { frontHours: 0, backHours: 0, hvac: 'none' };
+    state.admission = { charged: false, fee: null };
+    $('name').value = ''; $('address').value = ''; $('phone').value = '';
+    $('email').value = ''; $('eventName').value = ''; $('content').value = '';
+    $('attendees').value = '';
+    $('admissionFee').value = '';
+    hide('doneCard'); hide('formCard'); hide('admissionCard'); hide('extrasCard'); hide('roomsCard'); hide('slotCard');
+    clearMsg('searchMsg');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // ---- 表示ユーティリティ ----
+  function summaryRow(dt, dd) {
+    return '<dt>' + escapeHtml(dt) + '</dt><dd>' + escapeHtml(dd) + '</dd>';
+  }
+  function show(id) { $(id).classList.remove('hidden'); }
+  function hide(id) { $(id).classList.add('hidden'); }
+  function showMsg(id, type, text) {
+    $(id).innerHTML = '<div class="msg msg-' + type + '">' + escapeHtml(text) + '</div>';
+  }
+  function clearMsg(id) { $(id).innerHTML = ''; }
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  // 連絡先電話番号の妥当性（本体 isValidPhone_ と同一ルール）。
+  // 数字・ハイフン・括弧・空白・先頭の + のみ許可し、数字が10〜11桁。
+  function isValidPhone(s) {
+    var v = String(s || '').trim();
+    if (!/^[0-9+\-() 　]+$/.test(v)) return false;
+    var digits = v.replace(/[^0-9]/g, '');
+    return digits.length >= 10 && digits.length <= 11;
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
+</script>

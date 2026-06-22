@@ -1,0 +1,11 @@
+{
+  "name": "yoyaku2-preview",
+  "version": "1.0.0",
+  "private": true,
+  "description": "美濃市健康文化交流センター施設予約サイトの静的Webプレビュー（モック／デモ）。ビルド不要。",
+  "scripts": {
+    "start": "npx serve .",
+    "serve": "npx serve .",
+    "serve:python": "python -m http.server 8080"
+  }
+}
